@@ -135,8 +135,17 @@ fn render_layer(
 
     // Without filters, every pixel of the layer only affects the same pixel of the target,
     // so the parts that don't contribute to the final image can be skipped.
+    // One px more on each side: tiny-skia leaves out a hairline (a stroke under a px wide) that
+    // runs within a px of a pixmap's edge, so a layer cut to exactly what's needed lost them.
     if group.filters().is_empty() {
-        ibbox = crate::geom::fit_to_rect(ibbox, ctx.needed_bbox)?;
+        let n = ctx.needed_bbox;
+        let needed = tiny_skia::IntRect::from_ltrb(
+            n.left() - 1,
+            n.top() - 1,
+            n.right() + 1,
+            n.bottom() + 1,
+        )?;
+        ibbox = crate::geom::fit_to_rect(ibbox, needed)?;
     }
 
     let shift_ts = {
@@ -203,6 +212,28 @@ pub fn convert_blend_mode(mode: usvg::BlendMode) -> tiny_skia::BlendMode {
 
 #[cfg(test)]
 mod tests {
+
+    /// A layer's hairlines draw though the layer is a px or two: a mask of thin lines over a tile
+    /// of 8 drawn at 1/8 covers part of its one px, as in Chrome, not none of it.
+    #[test]
+    fn hairlines_in_a_small_layer_draw() {
+        let svg = r#"<svg xmlns="http://www.w3.org/2000/svg" width="8" height="8"><defs><mask id="m">
+            <rect width="8" height="8" fill="white"/><g stroke="black" stroke-linecap="round">
+            <line x1="0.67" y1="2" x2="2" y2="0.67"/><line x1="3.33" y1="4.67" x2="4.67" y2="3.33"/>
+            <line x1="6" y1="7.33" x2="7.33" y2="6"/></g></mask></defs>
+            <rect width="8" height="8" fill="black" mask="url(#m)"/></svg>"#;
+        let tree =
+            usvg::Tree::from_str(svg, &usvg::Options::default(), &usvg::Resolvers::default())
+                .unwrap();
+        let mut pixmap = tiny_skia::Pixmap::new(1, 1).unwrap();
+        crate::render(
+            &tree,
+            tiny_skia::Transform::from_scale(0.125, 0.125),
+            &mut pixmap.as_mut(),
+        );
+        let alpha = pixmap.pixel(0, 0).unwrap().alpha();
+        assert!(alpha < 240, "alpha {alpha}");
+    }
 
     // Derived from https://github.com/servo/servo/issues/42258.
     #[test]
