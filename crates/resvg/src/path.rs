@@ -61,7 +61,7 @@ pub fn fill_path(
             paint.shader = tiny_skia::Pattern::new(
                 pattern_pixmap.as_ref(),
                 tiny_skia::SpreadMode::Repeat,
-                tiny_skia::FilterQuality::Bicubic,
+                tiny_skia::FilterQuality::Bilinear,
                 fill.opacity().get(),
                 patt_ts,
             );
@@ -101,7 +101,7 @@ fn stroke_path(
             paint.shader = tiny_skia::Pattern::new(
                 pattern_pixmap.as_ref(),
                 tiny_skia::SpreadMode::Repeat,
-                tiny_skia::FilterQuality::Bicubic,
+                tiny_skia::FilterQuality::Bilinear,
                 stroke.opacity().get(),
                 patt_ts,
             );
@@ -266,15 +266,16 @@ fn render_pattern_pixmap(
         ts2.get_scale()
     };
 
+    // As Chrome draws a pattern (Skia's picture shader): the tile is drawn at the next whole
+    // number of px, filled exactly, and scaled back to its own size as it repeats.
     let rect = pattern.rect();
-    let img_size = tiny_skia::IntSize::from_wh(
-        (rect.width() * sx).round() as u32,
-        (rect.height() * sy).round() as u32,
-    )?;
-    let mut pixmap = tiny_skia::Pixmap::new(img_size.width(), img_size.height())?;
+    // A whole number of px can come out a hair over (8 × 2.5 in floats), which isn't another px.
+    let whole = |px: f32| (px - 0.001).ceil().max(1.0);
+    let (w, h) = (whole(rect.width() * sx), whole(rect.height() * sy));
+    let mut pixmap = tiny_skia::Pixmap::new(w as u32, h as u32)?;
 
-    let sx = img_size.width() as f32 / rect.width();
-    let sy = img_size.height() as f32 / rect.height();
+    let sx = w / rect.width();
+    let sy = h / rect.height();
     let transform = tiny_skia::Transform::from_scale(sx, sy);
     let ctx = Context {
         max_bbox: ctx.max_bbox,
@@ -288,4 +289,56 @@ fn render_pattern_pixmap(
     ts = ts.pre_scale(1.0 / sx, 1.0 / sy);
 
     Some((pixmap, ts))
+}
+
+#[cfg(test)]
+mod tests {
+    fn render(svg: &str, scale: f32, w: u32, h: u32) -> tiny_skia::Pixmap {
+        let tree =
+            usvg::Tree::from_str(svg, &usvg::Options::default(), &usvg::Resolvers::default())
+                .unwrap();
+        let mut pixmap = tiny_skia::Pixmap::new(w, h).unwrap();
+        crate::render(
+            &tree,
+            tiny_skia::Transform::from_scale(scale, scale),
+            &mut pixmap.as_mut(),
+        );
+        pixmap
+    }
+
+    /// A pattern repeats at its own size when that isn't a whole number of px, as in Chrome: 50
+    /// tiles of 8.4 px along, its bars are where they should be. Repeated every 8 px, they'd be
+    /// 20 px off.
+    #[test]
+    fn pattern_repeats_at_its_own_size() {
+        let svg = r#"<svg xmlns="http://www.w3.org/2000/svg" width="480" height="10">
+            <pattern id="bars" width="8" height="8" patternUnits="userSpaceOnUse"><rect width="4" height="8"/></pattern>
+            <rect width="480" height="10" fill="url(#bars)"/></svg>"#;
+        let scale = 1.05;
+        let pixmap = render(svg, scale, 504, 11);
+        // The middle of a tile's bar, and of the gap after it, in the SVG's units.
+        let alpha = |tile: u32, x: u32| {
+            pixmap
+                .pixel(((tile * 8 + x) as f32 * scale) as u32, 5)
+                .map(|p| p.alpha())
+        };
+        for tile in [0, 10, 25, 50] {
+            assert_eq!(
+                (alpha(tile, 2), alpha(tile, 6)),
+                (Some(255), Some(0)),
+                "tile {tile}"
+            );
+        }
+    }
+
+    /// A pattern whose tile comes to under half a px still draws, as in Chrome, averaged into
+    /// one px: rounded to none, it drew nothing.
+    #[test]
+    fn a_pattern_smaller_than_half_a_px_draws() {
+        let svg = r#"<svg xmlns="http://www.w3.org/2000/svg" width="100" height="100">
+            <pattern id="p" width="8" height="8" patternUnits="userSpaceOnUse"><rect width="8" height="8"/></pattern>
+            <rect width="100" height="100" fill="url(#p)"/></svg>"#;
+        let pixmap = render(svg, 0.05, 5, 5);
+        assert_eq!(pixmap.pixel(2, 2).map(|p| p.alpha()), Some(255));
+    }
 }
