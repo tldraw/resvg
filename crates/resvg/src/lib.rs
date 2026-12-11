@@ -17,6 +17,9 @@
 pub use tiny_skia;
 pub use usvg;
 
+#[cfg(feature = "raster-images")]
+pub use image::raster_images::decode_raster;
+
 mod clip;
 mod filter;
 mod geom;
