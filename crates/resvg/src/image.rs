@@ -89,12 +89,22 @@ mod raster_images {
         let options = DecoderOptions::default().jpeg_set_out_colorspace(ColorSpace::RGBA);
         let mut decoder = zune_jpeg::JpegDecoder::new_with_options(cursor, options);
         decoder.decode_headers().ok()?;
-        let output_cs = decoder.output_colorspace()?;
+        // A JPEG stored as RGB rather than YCbCr (an Adobe marker with no colour transform, as
+        // some phones write them): zune-jpeg can't give RGBA for one, so take its RGB and add
+        // the alpha.
+        let stored_rgb = decoder.input_colorspace()? == ColorSpace::RGB;
+        if stored_rgb {
+            decoder.set_options(DecoderOptions::default().jpeg_set_out_colorspace(ColorSpace::RGB));
+        }
 
         let img_data = {
             let data = decoder.decode().ok()?;
-            match output_cs {
+            match decoder.output_colorspace()? {
                 ColorSpace::RGBA => data,
+                ColorSpace::RGB if stored_rgb => data
+                    .chunks_exact(3)
+                    .flat_map(|p| [p[0], p[1], p[2], 255])
+                    .collect(),
                 _ => return None,
             }
         };
@@ -203,5 +213,21 @@ mod raster_images {
         pixmap.fill_rect(rect, &paint, transform, None);
 
         Some(())
+    }
+
+    #[cfg(test)]
+    mod tests {
+        /// A JPEG stored as RGB rather than YCbCr draws: a 40×20 red image.
+        #[test]
+        fn jpeg_stored_as_rgb_draws() {
+            let data = include_bytes!("../tests/resources/image-rgb.jpg");
+            let pixmap = super::decode_jpeg(data).expect("decoded");
+            assert_eq!((pixmap.width(), pixmap.height()), (40, 20));
+            let p = pixmap.pixel(20, 10).unwrap();
+            assert!(
+                p.red() > 240 && p.green() < 16 && p.blue() < 16 && p.alpha() == 255,
+                "{p:?}"
+            );
+        }
     }
 }
