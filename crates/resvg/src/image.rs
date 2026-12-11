@@ -54,12 +54,14 @@ fn render_vector(
 }
 
 #[cfg(feature = "raster-images")]
-mod raster_images {
+pub(crate) mod raster_images {
     use crate::OptionLog;
     use std::io::Cursor;
     use usvg::ImageRendering;
 
-    fn decode_raster(image: &usvg::ImageKind) -> Option<tiny_skia::Pixmap> {
+    /// A raster image's pixels, or a GIF's or WebP's first frame's; none for an SVG, or an image
+    /// that can't be read.
+    pub fn decode_raster(image: &usvg::ImageKind) -> Option<tiny_skia::Pixmap> {
         match image {
             usvg::ImageKind::SVG(_) => None,
             usvg::ImageKind::JPEG(data) => {
