@@ -1565,11 +1565,78 @@ impl ImageKind {
             | ImageKind::GIF(data)
             | ImageKind::WEBP(data) => imagesize::blob_size(data)
                 .ok()
-                .and_then(|size| Size::from_wh(size.width as f32, size.height as f32))
+                .and_then(|size| {
+                    let (w, h) = (size.width as f32, size.height as f32);
+                    if self.orientation() >= 5 {
+                        Size::from_wh(h, w)
+                    } else {
+                        Size::from_wh(w, h)
+                    }
+                })
                 .log_none(|| log::warn!("Image has an invalid size. Skipped.")),
             ImageKind::SVG(svg) => Some(svg.size),
         }
     }
+
+    /// How a JPEG's EXIF says to turn its pixels before they're shown, as browsers do: 1 to 8, as
+    /// EXIF numbers them. From 5 on, width and height swap. 1, as they are, for a JPEG that doesn't
+    /// say and for every other kind.
+    pub fn orientation(&self) -> u8 {
+        match self {
+            ImageKind::JPEG(data) => jpeg_orientation(data).unwrap_or(1),
+            _ => 1,
+        }
+    }
+}
+
+/// The orientation in a JPEG's EXIF, if it has a valid one.
+fn jpeg_orientation(jpeg: &[u8]) -> Option<u8> {
+    const ORIENTATION: u16 = 0x0112;
+    const SHORT: u16 = 3;
+
+    let mut segments = jpeg.strip_prefix(&[0xff, 0xd8])?;
+    let exif = loop {
+        let &[0xff, marker, high, low, ..] = segments else {
+            return None;
+        };
+        // The start of the pixels: the EXIF comes before it.
+        if marker == 0xda {
+            return None;
+        }
+        let end = 2 + usize::from(u16::from_be_bytes([high, low]));
+        let segment = segments.get(4..end)?;
+        if let (0xe1, Some(exif)) = (marker, segment.strip_prefix(b"Exif\0\0")) {
+            break exif;
+        }
+        segments = &segments[end..];
+    };
+
+    let little_endian = exif.starts_with(b"II");
+    let u16_at = |at: usize| {
+        let bytes = exif.get(at..at.checked_add(2)?)?.try_into().ok()?;
+        Some(if little_endian {
+            u16::from_le_bytes(bytes)
+        } else {
+            u16::from_be_bytes(bytes)
+        })
+    };
+    let u32_at = |at: usize| {
+        let bytes = exif.get(at..at.checked_add(4)?)?.try_into().ok()?;
+        Some(if little_endian {
+            u32::from_le_bytes(bytes)
+        } else {
+            u32::from_be_bytes(bytes)
+        })
+    };
+    let directory = usize::try_from(u32_at(4)?).ok()?;
+    let entries = usize::from(u16_at(directory)?);
+    (0..entries)
+        .map(|i| directory + 2 + i * 12)
+        .find(|&entry| u16_at(entry) == Some(ORIENTATION))
+        .filter(|&entry| u16_at(entry + 2) == Some(SHORT))
+        .and_then(|entry| u16_at(entry + 8))
+        .and_then(|value| u8::try_from(value).ok())
+        .filter(|value| (1..=8).contains(value))
 }
 
 impl std::fmt::Debug for ImageKind {
