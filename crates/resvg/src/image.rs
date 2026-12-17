@@ -60,12 +60,14 @@ pub(crate) mod raster_images {
     use usvg::ImageRendering;
 
     /// A raster image's pixels, or a GIF's or WebP's first frame's; none for an SVG, or an image
-    /// that can't be read.
+    /// that can't be read. A JPEG is turned as its EXIF says.
     pub fn decode_raster(image: &usvg::ImageKind) -> Option<tiny_skia::Pixmap> {
         match image {
             usvg::ImageKind::SVG(_) => None,
             usvg::ImageKind::JPEG(data) => {
-                decode_jpeg(data).log_none(|| log::warn!("Failed to decode a JPEG image."))
+                let pixmap =
+                    decode_jpeg(data).log_none(|| log::warn!("Failed to decode a JPEG image."))?;
+                turn(pixmap, image.orientation())
             }
             usvg::ImageKind::PNG(data) => {
                 decode_png(data).log_none(|| log::warn!("Failed to decode a PNG image."))
@@ -87,23 +89,29 @@ pub(crate) mod raster_images {
         use zune_jpeg::zune_core::colorspace::ColorSpace;
         use zune_jpeg::zune_core::options::DecoderOptions;
 
-        let cursor = Cursor::new(data);
         let options = DecoderOptions::default().jpeg_set_out_colorspace(ColorSpace::RGBA);
-        let mut decoder = zune_jpeg::JpegDecoder::new_with_options(cursor, options);
+        let mut decoder = zune_jpeg::JpegDecoder::new_with_options(Cursor::new(data), options);
         decoder.decode_headers().ok()?;
         // A JPEG stored as RGB rather than YCbCr (an Adobe marker with no colour transform, as
         // some phones write them): zune-jpeg can't give RGBA for one, so take its RGB and add
-        // the alpha.
-        let stored_rgb = decoder.input_colorspace()? == ColorSpace::RGB;
-        if stored_rgb {
-            decoder.set_options(DecoderOptions::default().jpeg_set_out_colorspace(ColorSpace::RGB));
+        // the alpha. The same for CMYK and YCCK: as RGBA, zune-jpeg 0.5.15 converts only the first
+        // three quarters of each row (fixed in 0.5.16).
+        let through_rgb = matches!(
+            decoder.input_colorspace()?,
+            ColorSpace::RGB | ColorSpace::CMYK | ColorSpace::YCCK
+        );
+        if through_rgb {
+            // A decoder of its own: zune-jpeg picks how to convert YCCK by the output colours it's
+            // given before it reads the headers.
+            let options = DecoderOptions::default().jpeg_set_out_colorspace(ColorSpace::RGB);
+            decoder = zune_jpeg::JpegDecoder::new_with_options(Cursor::new(data), options);
         }
 
         let img_data = {
             let data = decoder.decode().ok()?;
             match decoder.output_colorspace()? {
                 ColorSpace::RGBA => data,
-                ColorSpace::RGB if stored_rgb => data
+                ColorSpace::RGB if through_rgb => data
                     .chunks_exact(3)
                     .flat_map(|p| [p[0], p[1], p[2], 255])
                     .collect(),
@@ -115,6 +123,31 @@ pub(crate) mod raster_images {
 
         let size = tiny_skia::IntSize::from_wh(info.width as u32, info.height as u32)?;
         tiny_skia::Pixmap::from_vec(img_data, size)
+    }
+
+    /// The pixels turned and flipped as an EXIF orientation says (`usvg::ImageKind::orientation`).
+    fn turn(pixmap: tiny_skia::Pixmap, orientation: u8) -> Option<tiny_skia::Pixmap> {
+        if !(2..=8).contains(&orientation) {
+            return Some(pixmap);
+        }
+        let (w, h) = (pixmap.width() as usize, pixmap.height() as usize);
+        let (out_w, out_h) = if orientation >= 5 { (h, w) } else { (w, h) };
+        let mut out = tiny_skia::Pixmap::new(out_w as u32, out_h as u32)?;
+        let pixels = pixmap.pixels();
+        for (i, pixel) in out.pixels_mut().iter_mut().enumerate() {
+            let (x, y) = (i % out_w, i / out_w);
+            let (from_x, from_y) = match orientation {
+                2 => (w - 1 - x, y),
+                3 => (w - 1 - x, h - 1 - y),
+                4 => (x, h - 1 - y),
+                5 => (y, x),
+                6 => (y, h - 1 - x),
+                7 => (w - 1 - y, h - 1 - x),
+                _ => (w - 1 - y, x),
+            };
+            *pixel = pixels[from_y * w + from_x];
+        }
+        Some(out)
     }
 
     fn decode_gif(data: &[u8]) -> Option<tiny_skia::Pixmap> {
@@ -230,6 +263,63 @@ pub(crate) mod raster_images {
                 p.red() > 240 && p.green() < 16 && p.blue() < 16 && p.alpha() == 255,
                 "{p:?}"
             );
+        }
+
+        /// The colour in each corner, by name: top left, top right, bottom left, bottom right.
+        fn corners(pixmap: &tiny_skia::Pixmap) -> [&'static str; 4] {
+            let (right, bottom) = (pixmap.width() - 6, pixmap.height() - 6);
+            [(5, 5), (right, 5), (5, bottom), (right, bottom)].map(|(x, y)| {
+                let p = pixmap.pixel(x, y).unwrap();
+                assert_eq!(p.alpha(), 255);
+                match (p.red() > 140, p.green() > 120, p.blue() > 110) {
+                    (true, false, false) => "red",
+                    (false, true, false) => "green",
+                    (false, false, true) => "blue",
+                    (true, true, false) => "yellow",
+                    _ => panic!("{p:?}"),
+                }
+            })
+        }
+
+        /// Red, green, blue and yellow corners, in a JPEG stored as CMYK and one stored as YCCK.
+        #[test]
+        fn cmyk_jpegs_draw_to_the_end_of_each_row() {
+            for data in [
+                &include_bytes!("../tests/resources/image-cmyk.jpg")[..],
+                include_bytes!("../tests/resources/image-ycck.jpg"),
+            ] {
+                let pixmap = super::decode_jpeg(data).expect("decoded");
+                assert_eq!((pixmap.width(), pixmap.height()), (60, 40));
+                assert_eq!(corners(&pixmap), ["red", "green", "blue", "yellow"]);
+            }
+        }
+
+        /// The same picture with each EXIF orientation. The file is the one for 6; the others
+        /// change its orientation's byte.
+        #[test]
+        fn a_jpeg_is_turned_as_its_exif_says() {
+            let file = include_bytes!("../tests/resources/image-exif-6.jpg");
+            let orientation = 2 + 4 + 6 + 8 + 2 + 9;
+            assert_eq!(file[orientation], 6);
+            let drawn = |value: u8| {
+                let mut data = file.to_vec();
+                data[orientation] = value;
+                let image = usvg::ImageKind::JPEG(std::sync::Arc::new(data));
+                let pixmap = super::decode_raster(&image).expect("decoded");
+                ((pixmap.width(), pixmap.height()), corners(&pixmap))
+            };
+            let (wide, tall) = ((60, 40), (40, 60));
+            let [r, g, b, y] = ["red", "green", "blue", "yellow"];
+            assert_eq!(drawn(1), (wide, [r, g, b, y]));
+            assert_eq!(drawn(2), (wide, [g, r, y, b]));
+            assert_eq!(drawn(3), (wide, [y, b, g, r]));
+            assert_eq!(drawn(4), (wide, [b, y, r, g]));
+            assert_eq!(drawn(5), (tall, [r, b, g, y]));
+            assert_eq!(drawn(6), (tall, [b, r, y, g]));
+            assert_eq!(drawn(7), (tall, [y, g, b, r]));
+            assert_eq!(drawn(8), (tall, [g, y, r, b]));
+            // Not an orientation: drawn as it is.
+            assert_eq!(drawn(9), (wide, [r, g, b, y]));
         }
     }
 }
