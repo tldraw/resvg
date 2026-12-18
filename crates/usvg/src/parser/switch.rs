@@ -5,41 +5,6 @@ use super::svgtree::{AId, SvgNode};
 use super::{Options, converter};
 use crate::{Group, Node};
 
-// Full list can be found here: https://www.w3.org/TR/SVG11/feature.html
-static FEATURES: &[&str] = &[
-    "http://www.w3.org/TR/SVG11/feature#SVGDOM-static",
-    "http://www.w3.org/TR/SVG11/feature#SVG-static",
-    "http://www.w3.org/TR/SVG11/feature#CoreAttribute", // no xml:base and xml:lang
-    "http://www.w3.org/TR/SVG11/feature#Structure",
-    "http://www.w3.org/TR/SVG11/feature#BasicStructure",
-    "http://www.w3.org/TR/SVG11/feature#ContainerAttribute", // `enable-background`
-    "http://www.w3.org/TR/SVG11/feature#ConditionalProcessing",
-    "http://www.w3.org/TR/SVG11/feature#Image",
-    "http://www.w3.org/TR/SVG11/feature#Style",
-    // "http://www.w3.org/TR/SVG11/feature#ViewportAttribute", // `clip` and `overflow`, not yet
-    "http://www.w3.org/TR/SVG11/feature#Shape",
-    "http://www.w3.org/TR/SVG11/feature#Text",
-    "http://www.w3.org/TR/SVG11/feature#BasicText",
-    "http://www.w3.org/TR/SVG11/feature#PaintAttribute", // no color-interpolation and color-rendering
-    "http://www.w3.org/TR/SVG11/feature#BasicPaintAttribute", // no color-interpolation
-    "http://www.w3.org/TR/SVG11/feature#OpacityAttribute",
-    "http://www.w3.org/TR/SVG11/feature#GraphicsAttribute",
-    "http://www.w3.org/TR/SVG11/feature#BasicGraphicsAttribute",
-    "http://www.w3.org/TR/SVG11/feature#Marker",
-    // "http://www.w3.org/TR/SVG11/feature#ColorProfile", // not yet
-    "http://www.w3.org/TR/SVG11/feature#Gradient",
-    "http://www.w3.org/TR/SVG11/feature#Pattern",
-    "http://www.w3.org/TR/SVG11/feature#Clip",
-    "http://www.w3.org/TR/SVG11/feature#BasicClip",
-    "http://www.w3.org/TR/SVG11/feature#Mask",
-    "http://www.w3.org/TR/SVG11/feature#Filter",
-    "http://www.w3.org/TR/SVG11/feature#BasicFilter",
-    // only xlink:href
-    "http://www.w3.org/TR/SVG11/feature#XlinkAttribute",
-    // "http://www.w3.org/TR/SVG11/feature#Font",
-    // "http://www.w3.org/TR/SVG11/feature#BasicFont",
-];
-
 pub(crate) fn convert(
     node: SvgNode,
     state: &converter::State,
@@ -67,18 +32,11 @@ pub(crate) fn is_condition_passed(node: SvgNode, opt: &Options) -> bool {
         return false;
     }
 
-    // 'The value is a list of feature strings, with the individual values separated by white space.
-    // Determines whether all of the named features are supported by the user agent.
-    // Only feature strings defined in the Feature String appendix are allowed.
-    // If all of the given features are supported, then the attribute evaluates to true;
-    // otherwise, the current element and its children are skipped and thus will not be rendered.'
-    if let Some(features) = node.attribute::<&str>(AId::RequiredFeatures) {
-        for feature in features.split(' ') {
-            if !FEATURES.contains(&feature) {
-                return false;
-            }
-        }
-    }
+    // `requiredFeatures` always passes, as in Chrome and Firefox: SVG 2 dropped it, and browsers no
+    // longer check it. draw.io ends each export with a `<switch>` whose first child asks for the
+    // SVG 1.1 Extensibility feature, so that a viewer without `<foreignObject>` shows the next
+    // child, "Text is not SVG - cannot display". Checked against SVG 1.1's list, that warning drew
+    // under every draw.io diagram.
 
     if !is_valid_sys_lang(node, opt) {
         return false;
