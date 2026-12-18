@@ -1311,6 +1311,7 @@ use crate::render;
 #[test] fn structure_switch_display_none_on_child() { assert_eq!(render("tests/structure/switch/display-none-on-child"), 0); }
 #[test] fn structure_switch_non_SVG_child() { assert_eq!(render("tests/structure/switch/non-SVG-child"), 0); }
 #[test] fn structure_switch_requiredFeatures() { assert_eq!(render("tests/structure/switch/requiredFeatures"), 0); }
+#[test] fn structure_switch_requiredFeatures_eq_Extensibility() { assert_eq!(render("tests/structure/switch/requiredFeatures=Extensibility"), 0); }
 #[test] fn structure_switch_simple_case() { assert_eq!(render("tests/structure/switch/simple-case"), 0); }
 #[test] fn structure_switch_single_child() { assert_eq!(render("tests/structure/switch/single-child"), 0); }
 #[test] fn structure_switch_systemLanguage() { assert_eq!(render("tests/structure/switch/systemLanguage"), 0); }
